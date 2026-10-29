@@ -1,6 +1,8 @@
 # Default deny: only the explicitly public project parts may be committed.
 /*
 !/.gitignore
+!/AGENTS.md
+!/agents.md
 !/README.md
 !/SECURITY.md
 !/LICENSE
