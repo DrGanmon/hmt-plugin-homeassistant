@@ -16,7 +16,9 @@ static class Notifications {
  static readonly Dictionary<string,CardArt.Rgb> Accents=new Dictionary<string,CardArt.Rgb>{
   {"info",new CardArt.Rgb(3,169,244)},{"lock",new CardArt.Rgb(67,160,71)},{"unlock",new CardArt.Rgb(251,140,0)},
   {"fish",new CardArt.Rgb(0,172,193)},{"washer",new CardArt.Rgb(57,73,171)},{"dryer",new CardArt.Rgb(142,36,170)},
-  {"dishwasher",new CardArt.Rgb(30,136,229)},{"oven",new CardArt.Rgb(229,57,53)},{"bell",new CardArt.Rgb(255,179,0)}};
+  {"dishwasher",new CardArt.Rgb(30,136,229)},{"oven",new CardArt.Rgb(229,57,53)},{"bell",new CardArt.Rgb(255,179,0)},
+  {"alarm",new CardArt.Rgb(213,0,0)},{"warning",new CardArt.Rgb(244,81,30)},{"water",new CardArt.Rgb(2,136,209)},{"package",new CardArt.Rgb(141,110,99)},
+  {"vacuum",new CardArt.Rgb(0,137,123)},{"door",new CardArt.Rgb(124,179,66)},{"trash",new CardArt.Rgb(104,159,56)}};
  public static List<Rule> ReadRules(){
   var rules=new List<Rule>();
   try{
@@ -32,18 +34,26 @@ static class Notifications {
   return rules;
  }
  // Fires a rule once per transition: a state rule when the state becomes "To" from another known state, an
- // "attr:<name>" rule when that attribute changes. The first state, unavailable and unknown never fire.
+ // "attr:<name>" rule when that attribute changes, an "event" rule for each new event of an event entity (its
+ // state is the event time), "event:<type>" only for that event_type. The first state, unavailable and unknown
+ // never fire. Attributes are merged, since HA only sends changed ones.
  public sealed class Matcher{
   string state;readonly Dictionary<string,string> attributes=new Dictionary<string,string>();bool started;
+  public IReadOnlyDictionary<string,string> Attributes=>attributes;
+  static bool Known(string s)=>!string.IsNullOrEmpty(s)&&s!="unavailable"&&s!="unknown";
   public bool Observe(Rule rule,string newState,IReadOnlyDictionary<string,string> changed){
    bool fire=false;
    if(rule.To.StartsWith("attr:")){
     string name=rule.To.Substring(5);
-    if(changed!=null&&changed.TryGetValue(name,out var value)){fire=started&&attributes.TryGetValue(name,out var old)&&old!=value&&!string.IsNullOrEmpty(value);attributes[name]=value;}
+    if(changed!=null&&changed.TryGetValue(name,out var value))fire=started&&attributes.TryGetValue(name,out var old)&&old!=value&&!string.IsNullOrEmpty(value);
+   }else if(rule.To=="event"||rule.To.StartsWith("event:")){
+    if(newState!=null)fire=started&&Known(newState)&&Known(state)&&newState!=state;
+    if(fire&&rule.To.StartsWith("event:")){string type=null;if(changed==null||!changed.TryGetValue("event_type",out type))attributes.TryGetValue("event_type",out type);fire=type==rule.To.Substring(6);}
    }else if(newState!=null){
-    fire=started&&newState==rule.To&&state!=null&&state!=rule.To&&state!="unavailable"&&state!="unknown";
+    fire=started&&newState==rule.To&&Known(state)&&state!=rule.To;
    }
-   if(newState!=null){state=newState;}started=true;return fire;
+   if(changed!=null)foreach(var kv in changed)attributes[kv.Key]=kv.Value;
+   if(newState!=null)state=newState;started=true;return fire;
   }
  }
  // One subscription for the life of the service; resubscribes when the set of entities changes.
@@ -64,7 +74,7 @@ static class Notifications {
      Console.WriteLine("NOTIFY_WATCH entities="+entities.Count+" rules="+rules.Count);
      await assistant.WatchStates(new List<string>(entities),(entity,state,attrs)=>{
       if(bell.Enabled&&entity==bell.Event&&state!=null&&bellFilter.Observe(state)){Console.WriteLine("DOORBELL_RING");Doorbell.Ring(assistant);}
-      foreach(var r in rules)if(r.Entity==entity&&matchers[r].Observe(r,state,attrs)){Console.WriteLine("NOTIFY "+r.Entity+" "+r.To);Show(r,state);}
+      foreach(var r in rules)if(r.Entity==entity&&matchers[r].Observe(r,state,attrs)){Console.WriteLine("NOTIFY "+r.Entity+" "+r.To);Show(r,state,matchers[r].Attributes);}
      },session.Token);
      failures=0;
     }catch(Exception e){if(!session.IsCancellationRequested){failures++;Console.WriteLine("NOTIFY_WATCH_ERROR "+e.GetType().Name+" "+e.Message);}}
@@ -97,8 +107,9 @@ static class Notifications {
  sealed class Card{public IntPtr Image,Title,Text;public int X,Y;public float Alpha;}
  static readonly List<Card> cards=new List<Card>();
  static readonly Dictionary<string,uint[]> art=new Dictionary<string,uint[]>();
- public static void Show(Rule rule,string state){
-  string text=(rule.Text??"").Replace("{state}",state??"");
+ public static void Show(Rule rule,string state,IReadOnlyDictionary<string,string> attributes=null){
+  // {state} and {attr:name} placeholders (e.g. the waste type of a reminder sensor).
+  string text=Regex.Replace((rule.Text??"").Replace("{state}",state??""),@"\{attr:([a-z0-9_]{1,64})\}",m=>attributes!=null&&attributes.TryGetValue(m.Groups[1].Value,out var v)?v:"");if(text.Length>100)text=text.Substring(0,100);
   var accent=Accents.TryGetValue(rule.Icon??"info",out var c)?c:Accents["info"];
   uint[] pixels;lock(art){if(!art.TryGetValue(rule.Icon??"info",out pixels))art[rule.Icon??"info"]=pixels=CardArt.Card(CardW,CardH,accent);}
   Card card=null;
@@ -136,8 +147,13 @@ static class Notifications {
    &&f.Observe(fed,null,new Dictionary<string,string>{{"last_triggered","2026-11-01T18:00:00"}})&&!f.Observe(fed,"on",null);
   var done=new Rule{Entity="sensor.trockner_programm_beendet",To="present",Title="t"};var d=new Matcher();
   ok&=!d.Observe(done,"present",null)&&!d.Observe(done,"off",null)&&d.Observe(done,"present",null)&&!d.Observe(done,"confirmed",null);
+  var pkg=new Rule{Entity="event.haustur_entry_paket",To="event",Title="t"};var p=new Matcher();
+  ok&=!p.Observe(pkg,"unknown",null)&&!p.Observe(pkg,"2026-11-01T10:00:00",new Dictionary<string,string>{{"event_type","detected"}})&&p.Observe(pkg,"2026-11-01T11:00:00",null);
+  var person=new Rule{Entity="event.x",To="event:person",Title="t"};var q=new Matcher();
+  ok&=!q.Observe(person,"2026-11-01T10:00:00",new Dictionary<string,string>{{"event_type","person"}})&&!q.Observe(person,"2026-11-01T10:05:00",new Dictionary<string,string>{{"event_type","vehicle"}})
+   &&q.Observe(person,"2026-11-01T10:06:00",new Dictionary<string,string>{{"event_type","person"}})&&q.Observe(person,"2026-11-01T10:07:00",null);
   var px=CardArt.Card(CardW,CardH,Accents["info"]);ok&=px.Length==CardW*CardH&&(px[0]>>24)<40&&(px[(CardH/2)*CardW+CardW/2]>>24)>200;
   if(!ok)throw new Exception("notification rules");
-  Console.WriteLine("PASS notification rules: state transitions (unavailable gap ignored), attribute changes, first state silent; card art");
+  Console.WriteLine("PASS notification rules: state transitions (unavailable gap ignored), attribute changes, events and event types, first state silent; card art");
  }
 }
