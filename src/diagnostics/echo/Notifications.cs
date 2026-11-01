@@ -49,6 +49,8 @@ static class Notifications {
    }else if(rule.To=="event"||rule.To.StartsWith("event:")){
     if(newState!=null)fire=started&&Known(newState)&&Known(state)&&newState!=state;
     if(fire&&rule.To.StartsWith("event:")){string type=null;if(changed==null||!changed.TryGetValue("event_type",out type))attributes.TryGetValue("event_type",out type);fire=type==rule.To.Substring(6);}
+   }else if(rule.To.StartsWith("date:")){
+    // Date reminders are evaluated by the reminder loop, not on state changes.
    }else if(newState!=null){
     fire=started&&newState==rule.To&&Known(state)&&state!=rule.To;
    }
@@ -72,10 +74,14 @@ static class Notifications {
      var matchers=new Dictionary<Rule,Matcher>();foreach(var r in rules)matchers[r]=new Matcher();
      var bellFilter=new Doorbell.RingFilter();
      Console.WriteLine("NOTIFY_WATCH entities="+entities.Count+" rules="+rules.Count);
-     await assistant.WatchStates(new List<string>(entities),(entity,state,attrs)=>{
+     // Date reminders: checked shortly after the initial states arrive (i.e. when the TV is switched on) and then
+     // every 30 s, so a time window that opens later in the day is also caught.
+     var reminders=Task.Run(async()=>{try{await Task.Delay(5000,session.Token);while(!session.IsCancellationRequested){lock(matchers)foreach(var r in rules)if(r.To.StartsWith("date:")){var value=DueValue(r,matchers[r].Attributes,DateTime.Now);string key=r.Entity+"|"+r.To+"|"+r.Title+"|"+DateTime.Now.ToString("yyyy-MM-dd");if(value!=null&&shownToday.Add(key)){Console.WriteLine("NOTIFY_DATE "+r.Entity+" "+r.To);Show(r,null,matchers[r].Attributes,value);}}await Task.Delay(30000,session.Token);}}catch(OperationCanceledException){}});
+     // The reminder loop reads the merged attributes, so updates and reads share one lock.
+     await assistant.WatchStates(new List<string>(entities),(entity,state,attrs)=>{lock(matchers){
       if(bell.Enabled&&entity==bell.Event&&state!=null&&bellFilter.Observe(state)){Console.WriteLine("DOORBELL_RING");Doorbell.Ring(assistant);}
       foreach(var r in rules)if(r.Entity==entity&&matchers[r].Observe(r,state,attrs)){Console.WriteLine("NOTIFY "+r.Entity+" "+r.To);Show(r,state,matchers[r].Attributes);}
-     },session.Token);
+     }},session.Token);
      failures=0;
     }catch(Exception e){if(!session.IsCancellationRequested){failures++;Console.WriteLine("NOTIFY_WATCH_ERROR "+e.GetType().Name+" "+e.Message);}}
     session.Cancel();await Task.Delay(Math.Min(60000,3000*Math.Max(1,failures)));
@@ -86,6 +92,16 @@ static class Notifications {
    foreach(var line in lines){var p=line.Split('|');if(p.Length<3||p[0].Length==0||p[0].Length>60)continue;Show(new Rule{Title=p[0],Text=p[1].Length>100?p[1].Substring(0,100):p[1],Icon=Accents.ContainsKey(p[2])?p[2]:"info",Seconds=8},null);await Task.Delay(700);}}});
  }
  public const string TestTrigger=ServicePaths.Stage+"ht-notify.test";
+ // Reminders already shown since the service started (i.e. since the TV was switched on), per rule and day.
+ static readonly HashSet<string> shownToday=new HashSet<string>();
+ // "date:today" / "date:tomorrow", optionally with an hour window "date:tomorrow:15-24": due when the entity has an
+ // attribute named after that date (yyyy-MM-dd, as the waste collection schedule provides); returns its value.
+ public static string DueValue(Rule rule,IReadOnlyDictionary<string,string> attributes,DateTime now){
+  var m=Regex.Match(rule.To,@"^date:(today|tomorrow)(?::([0-9]{1,2})-([0-9]{1,2}))?$");if(!m.Success||attributes==null)return null;
+  if(m.Groups[2].Success&&(now.Hour<int.Parse(m.Groups[2].Value)||now.Hour>=int.Parse(m.Groups[3].Value)))return null;
+  var day=now.Date.AddDays(m.Groups[1].Value=="tomorrow"?1:0).ToString("yyyy-MM-dd");
+  return attributes.TryGetValue(day,out var value)&&!string.IsNullOrWhiteSpace(value)?value:null;
+ }
  // ---- Cards (all EFL calls on the overlay main loop) ----
  const string Lib="libevas.so.1";
  [DllImport(Lib)] static extern IntPtr evas_object_evas_get(IntPtr obj);
@@ -107,9 +123,9 @@ static class Notifications {
  sealed class Card{public IntPtr Image,Title,Text;public int X,Y;public float Alpha;}
  static readonly List<Card> cards=new List<Card>();
  static readonly Dictionary<string,uint[]> art=new Dictionary<string,uint[]>();
- public static void Show(Rule rule,string state,IReadOnlyDictionary<string,string> attributes=null){
+ public static void Show(Rule rule,string state,IReadOnlyDictionary<string,string> attributes=null,string value=null){
   // {state} and {attr:name} placeholders (e.g. the waste type of a reminder sensor).
-  string text=Regex.Replace((rule.Text??"").Replace("{state}",state??""),@"\{attr:([a-z0-9_]{1,64})\}",m=>attributes!=null&&attributes.TryGetValue(m.Groups[1].Value,out var v)?v:"");if(text.Length>100)text=text.Substring(0,100);
+  string text=Regex.Replace((rule.Text??"").Replace("{state}",state??"").Replace("{value}",value??""),@"\{attr:([a-z0-9_]{1,64})\}",m=>attributes!=null&&attributes.TryGetValue(m.Groups[1].Value,out var v)?v:"");if(text.Length>100)text=text.Substring(0,100);
   var accent=Accents.TryGetValue(rule.Icon??"info",out var c)?c:Accents["info"];
   uint[] pixels;lock(art){if(!art.TryGetValue(rule.Icon??"info",out pixels))art[rule.Icon??"info"]=pixels=CardArt.Card(CardW,CardH,accent);}
   Card card=null;
@@ -152,8 +168,12 @@ static class Notifications {
   var person=new Rule{Entity="event.x",To="event:person",Title="t"};var q=new Matcher();
   ok&=!q.Observe(person,"2026-11-01T10:00:00",new Dictionary<string,string>{{"event_type","person"}})&&!q.Observe(person,"2026-11-01T10:05:00",new Dictionary<string,string>{{"event_type","vehicle"}})
    &&q.Observe(person,"2026-11-01T10:06:00",new Dictionary<string,string>{{"event_type","person"}})&&q.Observe(person,"2026-11-01T10:07:00",null);
+  var waste=new Dictionary<string,string>{{"2026-11-05","Biomüll"},{"2026-11-07","Giftmobil"}};
+  ok&=DueValue(new Rule{To="date:tomorrow"},waste,new DateTime(2026,11,4,19,0,0))=="Biomüll"&&DueValue(new Rule{To="date:today"},waste,new DateTime(2026,11,4,19,0,0))==null
+   &&DueValue(new Rule{To="date:tomorrow:15-24"},waste,new DateTime(2026,11,4,9,0,0))==null&&DueValue(new Rule{To="date:today:0-12"},waste,new DateTime(2026,11,5,7,0,0))=="Biomüll"
+   &&DueValue(new Rule{To="date:today:0-12"},waste,new DateTime(2026,11,5,13,0,0))==null;
   var px=CardArt.Card(CardW,CardH,Accents["info"]);ok&=px.Length==CardW*CardH&&(px[0]>>24)<40&&(px[(CardH/2)*CardW+CardW/2]>>24)>200;
   if(!ok)throw new Exception("notification rules");
-  Console.WriteLine("PASS notification rules: state transitions (unavailable gap ignored), attribute changes, events and event types, first state silent; card art");
+  Console.WriteLine("PASS notification rules: state transitions (unavailable gap ignored), attribute changes, events and event types, date reminders with hour windows, first state silent; card art");
  }
 }
