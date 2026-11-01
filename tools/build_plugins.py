@@ -37,6 +37,14 @@ def homeassistant():
  dst=assemble('homeassistant');out=compile('src/plugins/homeassistant/bridge/HaBridge.csproj','ha-bridge')
  for n in ['HaBridge.dll','HaBridge.deps.json','HaBridge.runtimeconfig.json']:shutil.copy2(out/n,dst/'bin'/n)
  return build(dst)
-PLUGINS={'ambilight':ambilight,'homeassistant':homeassistant}
+def voice():
+ dst=assemble('voice');out=compile('src/diagnostics/echo/EchoProbe.csproj','echo')
+ for n in ['EchoProbe.dll','EchoProbe.deps.json','EchoProbe.runtimeconfig.json']:shutil.copy2(out/n,dst/'bin'/n)
+ # The signed wake word app (tools/build_wake_package.py --variant model --distributor ui --runtime xnnpack).
+ tpk=ROOT/'dist/HyperTizen-Native-Model-Test-ui-xnnpack.tpk'
+ if not tpk.exists():raise SystemExit('wake word app missing: build it with tools/build_wake_package.py')
+ (dst/'app').mkdir();shutil.copy2(tpk,dst/'app/wake.tpk')
+ return build(dst)
+PLUGINS={'ambilight':ambilight,'homeassistant':homeassistant,'voice':voice}
 if __name__=='__main__':
  for id in sys.argv[1:] or PLUGINS:verify(PLUGINS[id]())
