@@ -25,14 +25,24 @@ static class Bridge {
  static string S(string k,string d="")=>settings.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString():d;
  static int I(string k,int d)=>settings.TryGetProperty(k,out var v)&&v.TryGetInt32(out int n)?n:d;
  static bool B(string k)=>settings.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.True;
- static string Secret(string name){try{var t=File.ReadAllText(Path.Combine(root,"secrets",plugin,name)).Trim();return t.Length>0?t:null;}catch(Exception){return null;}}
- // One-time import from the former voice service files (same SDK user): HA token and go2rtc password become this
- // plugin's secrets, so nothing has to be entered again.
+ // Secrets come from the server's secret broker (only in this process's memory); refreshed on secrets.changed.
+ static readonly Dictionary<string,string> secrets=new Dictionary<string,string>();
+ static string Secret(string name){lock(secrets){if(secrets.TryGetValue(name,out var v))return v;}
+  try{var r=Call(HttpMethod.Get,"/hmt/v1/secrets/"+plugin+"/"+name).GetAwaiter().GetResult();var value=r.GetProperty("value").GetString();lock(secrets)secrets[name]=value;return value;}
+  catch(Exception e){if(!e.Message.StartsWith("server 404"))Console.WriteLine("SECRET_ERROR "+name+" "+e.Message);return null;}}
+ // One-time import into the server's secret broker: from this plugin's earlier secret files, else from the former
+ // voice service files (same SDK user). Imported files of this plugin are deleted afterwards.
  static void ImportLegacy(){
   const string Stage="/home/owner/share/tmp/sdk_tools/";
-  void Store(string name,string value){var p=Path.Combine(root,"secrets",plugin,name);if(value==null||File.Exists(p))return;File.WriteAllText(p+".tmp",value);File.Move(p+".tmp",p,true);Console.WriteLine("HA_IMPORTED "+name);}
-  try{using var d=JsonDocument.Parse(File.ReadAllText(Stage+"ht-assistant.json"));Store("token",d.RootElement.GetProperty("token").GetString());}catch(Exception){}
-  try{using var d=JsonDocument.Parse(File.ReadAllText(Stage+"ht-go2rtc.json"));Store("go2rtc_password",d.RootElement.GetProperty("password").GetString());}catch(Exception){}
+  void Store(string name,Func<string> legacy){
+   if(Secret(name)!=null)return;var own=Path.Combine(root,"secrets",plugin,name);string value=null;
+   try{value=File.Exists(own)?File.ReadAllText(own).Trim():legacy();}catch(Exception){}
+   if(string.IsNullOrEmpty(value))return;
+   try{Call(HttpMethod.Post,"/hmt/v1/secrets/"+name,new{value}).GetAwaiter().GetResult();lock(secrets)secrets[name]=value;Console.WriteLine("HA_IMPORTED "+name);try{File.Delete(own);}catch(Exception){}}
+   catch(Exception e){Console.WriteLine("HA_IMPORT_ERROR "+name+" "+e.Message);}
+  }
+  Store("token",()=>{using var d=JsonDocument.Parse(File.ReadAllText(Stage+"ht-assistant.json"));return d.RootElement.GetProperty("token").GetString();});
+  Store("go2rtc_password",()=>{using var d=JsonDocument.Parse(File.ReadAllText(Stage+"ht-go2rtc.json"));return d.RootElement.GetProperty("password").GetString();});
  }
  static void Overlay(string kind,object body){try{Call(HttpMethod.Post,"/hmt/v1/overlay/"+kind,body).GetAwaiter().GetResult();Interlocked.Increment(ref notified);}catch(Exception e){Console.WriteLine("OVERLAY_ERROR "+kind+" "+e.Message);}}
  static void Card(Rule r,string state,IReadOnlyDictionary<string,string> attributes,string value=null)=>Overlay("card",new{title=r.Title,text=Rules.Fill(r.Text,state,attributes,value),icon=string.IsNullOrEmpty(r.Icon)?"info":r.Icon,seconds=r.Seconds});
@@ -86,15 +96,15 @@ static class Bridge {
  static int Run(){
   root=Environment.GetEnvironmentVariable("HMT_ROOT")??throw new Exception("HMT_ROOT missing");plugin=Environment.GetEnvironmentVariable("HMT_PLUGIN")??"homeassistant";
   token=File.ReadAllText(Path.Combine(root,"secrets",plugin,".token-"+(Environment.GetEnvironmentVariable("HMT_PROCESS")??"bridge"))).Trim();
-  ImportLegacy();
-  var reg=Call(HttpMethod.Post,"/hmt/v1/register",new{pid=System.Diagnostics.Process.GetCurrentProcess().Id,version="1.0.0",capabilities=new[]{"notifications","doorbell"}}).GetAwaiter().GetResult();
+  var reg=Call(HttpMethod.Post,"/hmt/v1/register",new{pid=System.Diagnostics.Process.GetCurrentProcess().Id,version="1.1.0",capabilities=new[]{"notifications","doorbell"}}).GetAwaiter().GetResult();
   settings=reg.GetProperty("settings");since=reg.GetProperty("since").GetInt64();
+  ImportLegacy();
   new Thread(()=>{while(true){Thread.Sleep(30000);try{Call(HttpMethod.Post,"/hmt/v1/heartbeat",new{status=new{ha=haState,notified=Interlocked.Read(ref notified),error=lastError}}).GetAwaiter().GetResult();}catch(Exception e){if(e.Message.StartsWith("server 401"))Environment.Exit(0);}}}){IsBackground=true}.Start();
   // Events: settings/secrets changed → reconnect with the new configuration; actions for tests from the setup page.
   new Thread(()=>{while(true){try{var r=Call(HttpMethod.Get,"/hmt/v1/events?since="+since+"&wait=25").GetAwaiter().GetResult();since=r.GetProperty("last").GetInt64();
    foreach(var e in r.GetProperty("events").EnumerateArray()){var type=e.GetProperty("type").GetString();
     if(type=="settings.changed"){settings=e.GetProperty("data").Clone();reconnect=true;}
-    else if(type=="secrets.changed")reconnect=true;
+    else if(type=="secrets.changed"){lock(secrets)secrets.Clear();reconnect=true;}
     else if(type=="action"){var name=e.GetProperty("data").GetProperty("name").GetString();
      if(name=="test-card")Overlay("card",new{title="Home Assistant",text="Testkarte vom Plugin homeassistant",icon="info",seconds=8});
      else if(name=="test-doorbell"){try{Doorbell(Resolve(S("ha_url")));}catch(Exception x){Console.WriteLine("DOORBELL_TEST_ERROR "+x.Message);}}}}}
