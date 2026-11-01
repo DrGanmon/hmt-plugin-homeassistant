@@ -2,6 +2,7 @@
 """Doorbell camera player test on the TV (separately approved).
 
   python3 tools/camera_test.py run --approved [--entity camera.x] [--seconds 20]
+  python3 tools/camera_test.py run --approved --entity reference   (public H.264 HLS test stream)
   python3 tools/camera_test.py cleanup
 
 run: stages EchoProbe under sdk_tools/camtest/ (the running voice service keeps its own copy), records the
@@ -22,7 +23,7 @@ def main():
  if '--approved' not in sys.argv:sys.exit('run requires --approved (user consent for this test)')
  entity=sys.argv[sys.argv.index('--entity')+1] if '--entity' in sys.argv else 'camera.haustur_entry_medium_resolution_channel'
  seconds=int(sys.argv[sys.argv.index('--seconds')+1]) if '--seconds' in sys.argv else 20
- if not re.fullmatch(r'camera\.[a-z0-9_]{1,100}',entity) or not 5<=seconds<=60:sys.exit('invalid entity or seconds')
+ if not (entity=='reference' or re.fullmatch(r'camera\.[a-z0-9_]{1,100}',entity)) or not 5<=seconds<=60:sys.exit('invalid entity or seconds')
  d=ROOT/'.private/backups'/time.strftime('camera-test-%Y%m%d-%H%M%S');d.mkdir(parents=True)
  before=processes();(d/'before.txt').write_text(before);print('BEFORE\n'+before.strip())
  # Uploads land in sdk_tools under their file name, where the running voice service has its own EchoProbe.dll:

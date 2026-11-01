@@ -32,11 +32,13 @@ static class CameraProbe {
  static readonly VoidCallback OnPrepared=_=>{Console.WriteLine("CAM_PREPARED");prepared.Set();};
  const int DisplayOverlay=0,ModeDstRoi=5;
  static void Log(string step,int rc){Console.WriteLine("CAM_"+step+" rc=0x"+rc.ToString("x8"));if(rc!=0)throw new Exception(step+" failed 0x"+rc.ToString("x8"));}
+ // Public H.264 reference stream for the counter-check (is the player usable at all from this context?).
+ public const string ReferenceStream="https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/bipbop_4x3_variant.m3u8";
  public static int Run(string entity,int seconds){
   if(seconds<5||seconds>60)throw new Exception("seconds out of range");
   GuidedOverlay.Quiet=true;
   return GuidedOverlay.Run(_=>{
-   string url=HaAssistant.CameraStream(entity);Console.WriteLine("CAM_URL ok");
+   string url=entity=="reference"?ReferenceStream:HaAssistant.CameraStream(entity);Console.WriteLine("CAM_URL ok "+(entity=="reference"?"reference":"camera"));
    IntPtr player=IntPtr.Zero;
    try{
     Log("CREATE",player_create(out player));
