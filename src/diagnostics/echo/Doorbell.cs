@@ -28,7 +28,8 @@ static class Doorbell {
  [DllImport(Lib)] static extern void evas_object_pass_events_set(IntPtr obj,int pass);
  const int X=1240,Y=60,W=640,H=360;
  public const string TestTrigger=ServicePaths.Stage+"ht-doorbell.test";
- public sealed class Config{public bool Enabled;public string Event,Camera;public int Seconds;}
+ public sealed class Config{public bool Enabled;public string Event,Camera,Mjpeg;public int Seconds;}
+ const string CredentialsPath=ServicePaths.Stage+"ht-go2rtc.json";
  public static Config Read(){
   var c=new Config{Seconds=60};
   try{
@@ -36,6 +37,8 @@ static class Doorbell {
    c.Enabled=r.TryGetProperty("doorbell_enabled",out var e)&&e.ValueKind==JsonValueKind.True;
    c.Event=r.TryGetProperty("doorbell_event",out var ev)?ev.GetString():null;c.Camera=r.TryGetProperty("doorbell_camera",out var cam)?cam.GetString():null;
    if(r.TryGetProperty("doorbell_seconds",out var s)&&s.TryGetInt32(out int sec)&&sec>=15&&sec<=300)c.Seconds=sec;
+   c.Mjpeg=r.TryGetProperty("doorbell_mjpeg",out var mj)?mj.GetString():null;
+   if(!System.Text.RegularExpressions.Regex.IsMatch(c.Mjpeg??"",@"^http://[A-Za-z0-9.-]{1,253}:[0-9]{1,5}/api/stream\.mjpeg\?src=[A-Za-z0-9_]{1,64}$"))c.Mjpeg=null;
   }catch(Exception){}
   if(!System.Text.RegularExpressions.Regex.IsMatch(c.Event??"",@"^(event|binary_sensor)\.[a-z0-9_]{1,100}$")||!System.Text.RegularExpressions.Regex.IsMatch(c.Camera??"",@"^camera\.[a-z0-9_]{1,100}$"))c.Enabled=false;
   return c;
@@ -88,22 +91,33 @@ static class Doorbell {
   Task.Run(async()=>{
    int shown=0;var clock=System.Diagnostics.Stopwatch.StartNew();
    try{
-    using var http=assistant.CameraClient();string label="Es klingelt – Haustür";
-    // Two requests in flight: a snapshot takes a few hundred milliseconds, so this roughly doubles the rate.
+    string label="Es klingelt \u2013 Haust\u00fcr";bool busy=false;long lastShownMs=-1000;
+    // Shows the newest frame; frames arriving while one is still being decoded are dropped (at most 10/s).
+    void Display(byte[] jpeg){
+     long now=clock.ElapsedMilliseconds;if(Volatile.Read(ref busy)||now-lastShownMs<100||cts.IsCancellationRequested)return;
+     Volatile.Write(ref busy,true);lastShownMs=now;
+     GuidedOverlay.Invoke(()=>{
+      try{EnsureObjects();evas_object_image_memfile_set(image,jpeg,jpeg.Length,null,null);
+       if(evas_object_image_load_error_get(image)==0){evas_object_text_text_set(caption,label);evas_object_show(frame);evas_object_show(image);evas_object_show(caption);shown++;}}
+      finally{Volatile.Write(ref busy,false);}
+     });
+    }
+    if(config.Mjpeg!=null&&File.Exists(CredentialsPath)){
+     // Live picture from go2rtc (MJPEG over HTTP with basic auth); falls back to snapshots if it fails.
+     try{
+      string user,password;using(var doc=JsonDocument.Parse(File.ReadAllText(CredentialsPath))){user=doc.RootElement.GetProperty("user").GetString();password=doc.RootElement.GetProperty("password").GetString();}
+      Console.WriteLine("DOORBELL_MJPEG");await Mjpeg(config.Mjpeg,user,password,Display,cts.Token);
+     }catch(Exception e)when(!(e is OperationCanceledException)){Console.WriteLine("DOORBELL_MJPEG_ERROR "+e.GetType().Name+" "+e.Message);}
+    }
+    using var http=assistant.CameraClient();
+    // Snapshots: two requests in flight, since each one takes a while.
     async Task Worker(int offset){
      await Task.Delay(offset,cts.Token);
      while(!cts.IsCancellationRequested){
       byte[] jpeg;
       try{jpeg=await assistant.CameraSnapshot(http,config.Camera,cts.Token);}
       catch(Exception e)when(!cts.IsCancellationRequested&&(e is HttpRequestException||e is TaskCanceledException)){await Task.Delay(500,cts.Token);continue;}
-      if(jpeg==null||cts.IsCancellationRequested)continue;
-      var done=new TaskCompletionSource<bool>();
-      GuidedOverlay.Invoke(()=>{
-       EnsureObjects();evas_object_image_memfile_set(image,jpeg,jpeg.Length,null,null);
-       if(evas_object_image_load_error_get(image)==0){evas_object_text_text_set(caption,label);evas_object_show(frame);evas_object_show(image);evas_object_show(caption);shown++;}
-       done.TrySetResult(true);
-      });
-      await done.Task;
+      if(jpeg!=null)Display(jpeg);
      }
     }
     await Task.WhenAll(Worker(0),Worker(250));
@@ -116,10 +130,43 @@ static class Doorbell {
    }
   });
  }
+ // Reads a multipart MJPEG stream and hands over each JPEG (SOI..EOI); the buffer is bounded to 2 MB.
+ public static async Task Mjpeg(string url,string user,string password,Action<byte[]> frame,CancellationToken cancel){
+  using var http=new HttpClient(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false}){Timeout=Timeout.InfiniteTimeSpan};
+  http.DefaultRequestHeaders.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Basic",Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(user+":"+password)));
+  using var connect=CancellationTokenSource.CreateLinkedTokenSource(cancel);connect.CancelAfter(10000);
+  using var response=await http.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,connect.Token);response.EnsureSuccessStatusCode();
+  using var stream=await response.Content.ReadAsStreamAsync();
+  await Frames(stream,frame,cancel);
+ }
+ public static async Task Frames(Stream stream,Action<byte[]> frame,CancellationToken cancel){
+  var buffer=new byte[2<<20];int length=0;
+  while(!cancel.IsCancellationRequested){
+   int n=await stream.ReadAsync(buffer,length,buffer.Length-length,cancel);if(n==0)throw new IOException("MJPEG stream ended");length+=n;
+   int start=Find(buffer,0,length,0xD8);
+   while(start>=0){
+    int end=Find(buffer,start+2,length,0xD9);if(end<0)break;
+    var jpeg=new byte[end+2-start];Buffer.BlockCopy(buffer,start,jpeg,0,jpeg.Length);frame(jpeg);
+    length-=end+2;Buffer.BlockCopy(buffer,end+2,buffer,0,length);start=Find(buffer,0,length,0xD8);
+   }
+   if(start<0){if(length>0){buffer[0]=buffer[length-1];length=1;}}
+   else if(start>0){length-=start;Buffer.BlockCopy(buffer,start,buffer,0,length);}
+   if(length==buffer.Length)length=0;
+  }
+ }
+ static int Find(byte[] b,int from,int length,byte marker){for(int i=from;i+1<length;i++)if(b[i]==0xFF&&b[i+1]==marker)return i;return -1;}
  public static void SelfTest(){
   var f=new RingFilter();bool ok=!f.Observe("2026-10-30T17:40:55+00:00")&&!f.Observe("2026-10-30T17:40:55+00:00")&&f.Observe("2026-11-01T12:00:00+00:00")
    &&!f.Observe("unavailable")&&!f.Observe("2026-11-01T12:00:00+00:00")&&f.Observe("2026-11-01T12:05:00+00:00");
   var b=new RingFilter();ok&=!b.Observe("off")&&b.Observe("on")&&!b.Observe("off")&&b.Observe("on")&&!new RingFilter().Observe("on");
-  if(!ok)throw new Exception("doorbell ring filter");Console.WriteLine("PASS doorbell ring filter: first state, unavailable and restored timestamp do not ring");
+  // Two frames split across reads, with multipart headers in between.
+  var parts=new System.Collections.Generic.List<byte[]>();byte[] Bytes(string t)=>System.Text.Encoding.ASCII.GetBytes(t);
+  var data=new System.Collections.Generic.List<byte>();data.AddRange(Bytes("--frame\r\nContent-Type: image/jpeg\r\n\r\n"));data.AddRange(new byte[]{0xFF,0xD8,1,2,0xFF,0x00,3,0xFF,0xD9});
+  data.AddRange(Bytes("\r\n--frame\r\n\r\n"));data.AddRange(new byte[]{0xFF,0xD8,4,5,0xFF,0xD9});
+  try{Frames(new SlowStream(data.ToArray(),3),parts.Add,CancellationToken.None).GetAwaiter().GetResult();}catch(IOException){}
+  ok&=parts.Count==2&&parts[0].Length==9&&parts[1].Length==6&&parts[1][2]==4;
+  if(!ok)throw new Exception("doorbell ring filter / MJPEG frames");Console.WriteLine("PASS doorbell ring filter (first state, unavailable and restored timestamp do not ring); MJPEG frames across reads");
  }
 }
+// Test stream that returns at most n bytes per read.
+sealed class SlowStream:MemoryStream{readonly int n;public SlowStream(byte[] d,int n):base(d){this.n=n;}public override System.Threading.Tasks.Task<int> ReadAsync(byte[] b,int o,int c,CancellationToken t)=>base.ReadAsync(b,o,Math.Min(c,n),t);}
