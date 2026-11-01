@@ -27,8 +27,9 @@ static class Doorbell {
  [DllImport(Lib)] static extern void evas_object_show(IntPtr obj);
  [DllImport(Lib)] static extern void evas_object_hide(IntPtr obj);
  [DllImport(Lib)] static extern void evas_object_pass_events_set(IntPtr obj,int pass);
- // Box top right; the picture keeps its aspect ratio (the G6 Entry films portrait, 3:4) within 640x600.
- const int Right=1880,Y=60,MaxW=640,MaxH=600;
+ // Card top right: header (logo, "Es klingelt", place) above the picture, which keeps its aspect ratio (the G6
+ // Entry films portrait, 3:4) within 640x560.
+ const int Right=1880,Y=60,MaxW=640,MaxH=560,Header=96,Pad=12;
  public const string TestTrigger=ServicePaths.Stage+"ht-doorbell.test";
  public sealed class Config{public bool Enabled;public string Event,Camera,Mjpeg;public int Seconds;}
  const string CredentialsPath=ServicePaths.Stage+"ht-go2rtc.json";
@@ -63,35 +64,37 @@ static class Doorbell {
   if(assistant==null)return;
   // Test trigger (staged by tools/doorbell_test.py with the user's approval): behaves like a ring.
   Task.Run(async()=>{while(true){await Task.Delay(1000);if(File.Exists(TestTrigger)){try{File.Delete(TestTrigger);}catch(Exception){}Console.WriteLine("DOORBELL_TEST");Show(assistant);}}});
-  Task.Run(async()=>{
-   int failures=0;
-   while(true){
-    var config=Read();if(!config.Enabled){await Task.Delay(10000);continue;}
-    using var session=new CancellationTokenSource();
-    // Re-subscribe when the entity or the switch changes on the setup page.
-    var watchSettings=Task.Run(async()=>{while(!session.IsCancellationRequested){await Task.Delay(10000);var now=Read();if(now.Enabled!=config.Enabled||now.Event!=config.Event)session.Cancel();}});
-    try{
-     var filter=new RingFilter();Console.WriteLine("DOORBELL_WATCH "+config.Event);
-     await assistant.WatchState(config.Event,state=>{if(filter.Observe(state)){Console.WriteLine("DOORBELL_RING");Show(assistant);}},session.Token);
-     failures=0;
-    }catch(Exception e){if(!session.IsCancellationRequested){failures++;Console.WriteLine("DOORBELL_WATCH_ERROR "+e.GetType().Name+" "+e.Message);}}
-    session.Cancel();await Task.Delay(Math.Min(60000,5000*Math.Max(1,failures)));
-   }
-  });
+  // The doorbell entity is watched together with the notification rules (Notifications.Start). The card for the
+  // G6 Entry's portrait picture is drawn ahead of time so the first ring shows it at once.
+  Task.Run(()=>{var (w,h)=Fit(640,853);CardPixels(w,h);});
  }
- static IntPtr frame,image,caption;
+ public static void Ring(HaAssistant assistant)=>Show(assistant);
+ [DllImport(Lib)] static extern void evas_object_image_size_set(IntPtr obj,int w,int h);
+ [DllImport(Lib)] static extern void evas_object_image_alpha_set(IntPtr obj,byte alpha);
+ [DllImport(Lib)] static extern void evas_object_image_data_copy_set(IntPtr obj,uint[] data);
+ [DllImport(Lib)] static extern void evas_object_image_data_update_add(IntPtr obj,int x,int y,int w,int h);
+ static IntPtr frame,image,title,caption;
  static void EnsureObjects(){
   if(image!=IntPtr.Zero)return;var canvas=evas_object_evas_get(GuidedOverlay.Window);
-  frame=evas_object_rectangle_add(canvas);evas_object_color_set(frame,10,10,10,235);evas_object_pass_events_set(frame,1);
+  frame=evas_object_image_filled_add(canvas);evas_object_image_alpha_set(frame,1);evas_object_pass_events_set(frame,1);
   image=evas_object_image_filled_add(canvas);evas_object_pass_events_set(image,1);
-  caption=evas_object_text_add(canvas);evas_object_text_font_set(caption,"Sans",24);evas_object_color_set(caption,255,255,255,255);evas_object_pass_events_set(caption,1);
+  title=evas_object_text_add(canvas);evas_object_text_font_set(title,"Sans:style=Bold",30);evas_object_color_set(title,255,255,255,255);evas_object_pass_events_set(title,1);
+  caption=evas_object_text_add(canvas);evas_object_text_font_set(caption,"Sans",22);evas_object_color_set(caption,200,200,200,255);evas_object_pass_events_set(caption,1);
  }
  static int laidW,laidH;
- // Fits the picture into the box keeping its aspect ratio; only re-lays out when the source size changes.
+ static readonly System.Collections.Generic.Dictionary<(int,int),uint[]> cardCache=new System.Collections.Generic.Dictionary<(int,int),uint[]>();
+ static (int w,int h) Fit(int iw,int ih){double scale=Math.Min((double)MaxW/iw,(double)MaxH/ih);return ((int)(iw*scale),(int)(ih*scale));}
+ static (int cw,int ch) CardSize(int w,int h)=>(w+2*Pad+2*CardArt.Margin,Header+h+Pad+2*CardArt.Margin);
+ // Card art is drawn off the main loop (it takes a moment on the TV) and cached per size.
+ static uint[] CardPixels(int w,int h){var (cw,ch)=CardSize(w,h);lock(cardCache){if(cardCache.TryGetValue((cw,ch),out var p))return p;}var px=CardArt.Card(cw,ch,new CardArt.Rgb(255,179,0),true,Header/2f);lock(cardCache)cardCache[(cw,ch)]=px;return px;}
+ // Fits the picture keeping its aspect ratio; only re-lays out when the source size changes.
  static void Layout(){
   evas_object_image_size_get(image,out int iw,out int ih);if(iw<=0||ih<=0||iw==laidW&&ih==laidH)return;laidW=iw;laidH=ih;
-  double scale=Math.Min((double)MaxW/iw,(double)MaxH/ih);int w=(int)(iw*scale),h=(int)(ih*scale),x=Right-w;
-  evas_object_move(image,x,Y);evas_object_resize(image,w,h);evas_object_move(frame,x-6,Y-6);evas_object_resize(frame,w+12,h+50);evas_object_move(caption,x+4,Y+h+8);
+  var (w,h)=Fit(iw,ih);var (cw,ch)=CardSize(w,h);int bx=Right-(w+2*Pad),by=Y;
+  evas_object_move(image,bx+Pad,by+Header);evas_object_resize(image,w,h);
+  evas_object_move(frame,bx-CardArt.Margin,by-CardArt.Margin);evas_object_resize(frame,cw,ch);
+  evas_object_move(title,bx+124,by+16);evas_object_move(caption,bx+124,by+56);
+  Task.Run(()=>{var px=CardPixels(w,h);GuidedOverlay.Invoke(()=>{if(laidW!=iw||laidH!=ih)return;evas_object_image_size_set(frame,cw,ch);evas_object_image_data_copy_set(frame,px);evas_object_image_data_update_add(frame,0,0,cw,ch);evas_object_show(frame);});});
  }
  static void Show(HaAssistant assistant){
   var config=Read();if(!config.Enabled)return;
@@ -100,14 +103,14 @@ static class Doorbell {
   Task.Run(async()=>{
    int shown=0;var clock=System.Diagnostics.Stopwatch.StartNew();
    try{
-    string label="Es klingelt \u2013 Haust\u00fcr";bool busy=false;long lastShownMs=-1000;
+    string label="Es klingelt";bool busy=false;long lastShownMs=-1000;
     // Shows the newest frame; frames arriving while one is still being decoded are dropped (at most 10/s).
     void Display(byte[] jpeg){
      long now=clock.ElapsedMilliseconds;if(Volatile.Read(ref busy)||now-lastShownMs<100||cts.IsCancellationRequested)return;
      Volatile.Write(ref busy,true);lastShownMs=now;
      GuidedOverlay.Invoke(()=>{
       try{EnsureObjects();evas_object_image_memfile_set(image,jpeg,jpeg.Length,null,null);
-       if(evas_object_image_load_error_get(image)==0){Layout();evas_object_text_text_set(caption,label);evas_object_show(frame);evas_object_show(image);evas_object_show(caption);shown++;}}
+       if(evas_object_image_load_error_get(image)==0){Layout();evas_object_text_text_set(title,label);evas_object_text_text_set(caption,"Haust\u00fcr \u00b7 live");evas_object_show(image);evas_object_show(title);evas_object_show(caption);shown++;}}
       finally{Volatile.Write(ref busy,false);}
      });
     }
@@ -134,7 +137,7 @@ static class Doorbell {
    catch(Exception e){Console.WriteLine("DOORBELL_ERROR "+e.GetType().Name+" "+e.Message);}
    finally{
     bool current;lock(gate){current=showing==cts;if(current)showing=null;}
-    if(current)GuidedOverlay.Invoke(()=>{if(image!=IntPtr.Zero){evas_object_hide(image);evas_object_hide(frame);evas_object_hide(caption);}});
+    if(current)GuidedOverlay.Invoke(()=>{if(image!=IntPtr.Zero){laidW=laidH=0;evas_object_hide(image);evas_object_hide(frame);evas_object_hide(title);evas_object_hide(caption);}});
     Console.WriteLine("DOORBELL_SHOWN frames="+shown+" fps="+(shown/Math.Max(1,clock.Elapsed.TotalSeconds)).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture));
    }
   });
