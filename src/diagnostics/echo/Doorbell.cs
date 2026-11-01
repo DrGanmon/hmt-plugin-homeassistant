@@ -29,7 +29,9 @@ static class Doorbell {
  [DllImport(Lib)] static extern void evas_object_pass_events_set(IntPtr obj,int pass);
  // Card top right: header (logo, "Es klingelt", place) above the picture, which keeps its aspect ratio (the G6
  // Entry films portrait, 3:4) within 640x560.
- const int Right=1880,Y=60,MaxW=640,MaxH=560,Header=96,Pad=12;
+ const int Right=1770,Y=30,MaxW=640,MaxH=560,Header=96,Pad=12;
+ // Lower edge of the visible doorbell card (0 when hidden); notification cards stack below it.
+ public static int Bottom;
  public const string TestTrigger=ServicePaths.Stage+"ht-doorbell.test";
  public sealed class Config{public bool Enabled;public string Event,Camera,Mjpeg;public int Seconds;}
  const string CredentialsPath=ServicePaths.Stage+"ht-go2rtc.json";
@@ -93,7 +95,7 @@ static class Doorbell {
   var (w,h)=Fit(iw,ih);var (cw,ch)=CardSize(w,h);int bx=Right-(w+2*Pad),by=Y;
   evas_object_move(image,bx+Pad,by+Header);evas_object_resize(image,w,h);
   evas_object_move(frame,bx-CardArt.Margin,by-CardArt.Margin);evas_object_resize(frame,cw,ch);
-  evas_object_move(title,bx+124,by+16);evas_object_move(caption,bx+124,by+56);
+  evas_object_move(title,bx+124,by+16);evas_object_move(caption,bx+124,by+56);Bottom=by+Header+h+Pad;Notifications.Restack();
   Task.Run(()=>{var px=CardPixels(w,h);GuidedOverlay.Invoke(()=>{if(laidW!=iw||laidH!=ih)return;evas_object_image_size_set(frame,cw,ch);evas_object_image_data_copy_set(frame,px);evas_object_image_data_update_add(frame,0,0,cw,ch);evas_object_show(frame);});});
  }
  static void Show(HaAssistant assistant){
@@ -137,7 +139,7 @@ static class Doorbell {
    catch(Exception e){Console.WriteLine("DOORBELL_ERROR "+e.GetType().Name+" "+e.Message);}
    finally{
     bool current;lock(gate){current=showing==cts;if(current)showing=null;}
-    if(current)GuidedOverlay.Invoke(()=>{if(image!=IntPtr.Zero){laidW=laidH=0;evas_object_hide(image);evas_object_hide(frame);evas_object_hide(title);evas_object_hide(caption);}});
+    if(current)GuidedOverlay.Invoke(()=>{if(image!=IntPtr.Zero){laidW=laidH=0;Bottom=0;Notifications.Restack();evas_object_hide(image);evas_object_hide(frame);evas_object_hide(title);evas_object_hide(caption);}});
     Console.WriteLine("DOORBELL_SHOWN frames="+shown+" fps="+(shown/Math.Max(1,clock.Elapsed.TotalSeconds)).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture));
    }
   });

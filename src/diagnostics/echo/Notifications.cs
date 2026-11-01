@@ -119,7 +119,8 @@ static class Notifications {
  [DllImport(Lib)] static extern void evas_object_show(IntPtr obj);
  [DllImport(Lib)] static extern void evas_object_del(IntPtr obj);
  [DllImport(Lib)] static extern void evas_object_pass_events_set(IntPtr obj,int pass);
- const int CardW=640,CardH=140,Right=1880,Bottom=880,Gap=4,MaxCards=3;
+ // Top right, left of the assistant symbol in the corner; below the doorbell picture while it is shown.
+ const int CardW=640,CardH=140,Right=1770,Top=30,Gap=4,MaxCards=3;
  sealed class Card{public IntPtr Image,Title,Text;public int X,Y;public float Alpha;}
  static readonly List<Card> cards=new List<Card>();
  static readonly Dictionary<string,uint[]> art=new Dictionary<string,uint[]>();
@@ -151,8 +152,8 @@ static class Notifications {
   evas_object_color_set(c.Title,a,a,a,a);evas_object_move(c.Title,x+CardArt.Margin+124,c.Y+CardArt.Margin+20);
   int g=(int)(200*c.Alpha);evas_object_color_set(c.Text,g,g,g,a);evas_object_move(c.Text,x+CardArt.Margin+124,c.Y+CardArt.Margin+64);
  }
- // Newest card at the bottom (just above the assistant symbol), older ones above it.
- static void Restack(){for(int i=0;i<cards.Count;i++){var c=cards[i];c.X=Right-CardW+CardArt.Margin;c.Y=Bottom-CardH-(cards.Count-1-i)*(CardH-2*CardArt.Margin+Gap);Place(c,c.X);}}
+ // Newest card on top, older ones below it. Called on the main loop (also by the doorbell when it shows or hides).
+ public static void Restack(){int top=Doorbell.Bottom>0?Doorbell.Bottom+Gap:Top;for(int i=0;i<cards.Count;i++){var c=cards[i];c.X=Right-CardW+CardArt.Margin;c.Y=top-CardArt.Margin+(cards.Count-1-i)*(CardH-2*CardArt.Margin+Gap);Place(c,c.X);}}
  static void Remove(Card c){cards.Remove(c);evas_object_del(c.Image);evas_object_del(c.Title);evas_object_del(c.Text);}
  public static void SelfTest(){
   var lockOpen=new Rule{Entity="lock.haustur",To="unlocked",Title="t"};var m=new Matcher();
