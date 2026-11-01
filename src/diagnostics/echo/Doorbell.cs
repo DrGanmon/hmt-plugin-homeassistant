@@ -16,6 +16,7 @@ static class Doorbell {
  [DllImport(Lib)] static extern void evas_object_image_load_size_set(IntPtr obj,int w,int h);
  [DllImport(Lib)] static extern void evas_object_image_memfile_set(IntPtr obj,byte[] data,int size,string format,string key);
  [DllImport(Lib)] static extern int evas_object_image_load_error_get(IntPtr obj);
+ [DllImport(Lib)] static extern void evas_object_image_size_get(IntPtr obj,out int w,out int h);
  [DllImport(Lib)] static extern IntPtr evas_object_rectangle_add(IntPtr evas);
  [DllImport(Lib)] static extern IntPtr evas_object_text_add(IntPtr evas);
  [DllImport(Lib)] static extern void evas_object_text_font_set(IntPtr obj,string font,int size);
@@ -26,7 +27,8 @@ static class Doorbell {
  [DllImport(Lib)] static extern void evas_object_show(IntPtr obj);
  [DllImport(Lib)] static extern void evas_object_hide(IntPtr obj);
  [DllImport(Lib)] static extern void evas_object_pass_events_set(IntPtr obj,int pass);
- const int X=1240,Y=60,W=640,H=360;
+ // Box top right; the picture keeps its aspect ratio (the G6 Entry films portrait, 3:4) within 640x600.
+ const int Right=1880,Y=60,MaxW=640,MaxH=600;
  public const string TestTrigger=ServicePaths.Stage+"ht-doorbell.test";
  public sealed class Config{public bool Enabled;public string Event,Camera,Mjpeg;public int Seconds;}
  const string CredentialsPath=ServicePaths.Stage+"ht-go2rtc.json";
@@ -80,9 +82,16 @@ static class Doorbell {
  static IntPtr frame,image,caption;
  static void EnsureObjects(){
   if(image!=IntPtr.Zero)return;var canvas=evas_object_evas_get(GuidedOverlay.Window);
-  frame=evas_object_rectangle_add(canvas);evas_object_color_set(frame,10,10,10,235);evas_object_move(frame,X-6,Y-6);evas_object_resize(frame,W+12,H+50);evas_object_pass_events_set(frame,1);
-  image=evas_object_image_filled_add(canvas);evas_object_image_load_size_set(image,W,H);evas_object_move(image,X,Y);evas_object_resize(image,W,H);evas_object_pass_events_set(image,1);
-  caption=evas_object_text_add(canvas);evas_object_text_font_set(caption,"Sans",24);evas_object_color_set(caption,255,255,255,255);evas_object_move(caption,X+4,Y+H+8);evas_object_pass_events_set(caption,1);
+  frame=evas_object_rectangle_add(canvas);evas_object_color_set(frame,10,10,10,235);evas_object_pass_events_set(frame,1);
+  image=evas_object_image_filled_add(canvas);evas_object_pass_events_set(image,1);
+  caption=evas_object_text_add(canvas);evas_object_text_font_set(caption,"Sans",24);evas_object_color_set(caption,255,255,255,255);evas_object_pass_events_set(caption,1);
+ }
+ static int laidW,laidH;
+ // Fits the picture into the box keeping its aspect ratio; only re-lays out when the source size changes.
+ static void Layout(){
+  evas_object_image_size_get(image,out int iw,out int ih);if(iw<=0||ih<=0||iw==laidW&&ih==laidH)return;laidW=iw;laidH=ih;
+  double scale=Math.Min((double)MaxW/iw,(double)MaxH/ih);int w=(int)(iw*scale),h=(int)(ih*scale),x=Right-w;
+  evas_object_move(image,x,Y);evas_object_resize(image,w,h);evas_object_move(frame,x-6,Y-6);evas_object_resize(frame,w+12,h+50);evas_object_move(caption,x+4,Y+h+8);
  }
  static void Show(HaAssistant assistant){
   var config=Read();if(!config.Enabled)return;
@@ -98,7 +107,7 @@ static class Doorbell {
      Volatile.Write(ref busy,true);lastShownMs=now;
      GuidedOverlay.Invoke(()=>{
       try{EnsureObjects();evas_object_image_memfile_set(image,jpeg,jpeg.Length,null,null);
-       if(evas_object_image_load_error_get(image)==0){evas_object_text_text_set(caption,label);evas_object_show(frame);evas_object_show(image);evas_object_show(caption);shown++;}}
+       if(evas_object_image_load_error_get(image)==0){Layout();evas_object_text_text_set(caption,label);evas_object_show(frame);evas_object_show(image);evas_object_show(caption);shown++;}}
       finally{Volatile.Write(ref busy,false);}
      });
     }
