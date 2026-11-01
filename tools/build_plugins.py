@@ -33,6 +33,10 @@ def verify(package):
  import subprocess
  code="const c=require('./src/helper/service/plugins.js'),fs=require('fs'),crypto=require('crypto');const p=c.parsePackage(fs.readFileSync(process.argv[1]),crypto.createPublicKey(fs.readFileSync(process.argv[2])));console.log('VERIFIED',p.plugin.id,p.plugin.version,p.files.length)"
  print(subprocess.run(['node','-e',code,str(package),str(ROOT/'.private/signing/plugin-signing.pub')],cwd=ROOT,check=True,capture_output=True,text=True).stdout.strip())
-PLUGINS={'ambilight':ambilight}
+def homeassistant():
+ dst=assemble('homeassistant');out=compile('src/plugins/homeassistant/bridge/HaBridge.csproj','ha-bridge')
+ for n in ['HaBridge.dll','HaBridge.deps.json','HaBridge.runtimeconfig.json']:shutil.copy2(out/n,dst/'bin'/n)
+ return build(dst)
+PLUGINS={'ambilight':ambilight,'homeassistant':homeassistant}
 if __name__=='__main__':
  for id in sys.argv[1:] or PLUGINS:verify(PLUGINS[id]())

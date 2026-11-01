@@ -1,0 +1,24 @@
+{
+ "id": "homeassistant",
+ "name": "Home Assistant",
+ "version": "1.0.0",
+ "api": 1,
+ "processes": [
+  {"name": "bridge", "run": ["dotnet", "bin/HaBridge.dll"], "restart": "always", "heartbeat": 90}
+ ],
+ "settings": {
+  "ha_url": {"type": "string", "pattern": "^https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$", "default": "", "label": "Home-Assistant-Adresse"},
+  "notifications": {"type": "json", "maxBytes": 16384, "label": "Benachrichtigungsregeln"},
+  "doorbell_enabled": {"type": "bool", "default": false, "label": "Klingelbild anzeigen"},
+  "doorbell_event": {"type": "string", "pattern": "^(event|binary_sensor)\\.[a-z0-9_]{1,100}$", "default": "", "label": "Klingel-Entität"},
+  "doorbell_camera": {"type": "string", "pattern": "^camera\\.[a-z0-9_]{1,100}$", "default": "", "label": "Kamera-Entität"},
+  "doorbell_seconds": {"type": "int", "min": 15, "max": 300, "default": 60, "label": "Anzeigedauer Klingel (s)"},
+  "doorbell_mjpeg": {"type": "string", "pattern": "^http://[A-Za-z0-9.-]{1,253}:[0-9]{1,5}/api/stream\\.mjpeg\\?src=[A-Za-z0-9_]{1,64}$", "default": "", "label": "Livebild über go2rtc (optional)"},
+  "go2rtc_user": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "default": "tv", "label": "go2rtc-Benutzer"}
+ },
+ "secrets": {
+  "token": {"label": "Home-Assistant-Token", "pattern": "^[A-Za-z0-9._-]{20,512}$"},
+  "go2rtc_password": {"label": "go2rtc-Passwort"}
+ },
+ "actions": ["test-card", "test-doorbell"]
+}
