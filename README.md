@@ -71,3 +71,8 @@ make test     # Regel-Selbsttest der gebauten Bridge
 
 Installiert wird das Paket auf `http://<TV-IP>:8097/hmt` (Tab „Kern“ → Plugin installieren); danach dort
 HA-Adresse und Token eintragen. Alle Eingriffe am TV nur nach den Regeln in `AGENTS.md`.
+
+## Lizenz
+
+**MIT** (`LICENSE`). Das eingebundene hmt-sdk steht ebenfalls unter MIT. Das Plugin-Paket enthält beide Lizenztexte
+(`LICENSE`, `LICENSE-hmt-sdk`).

@@ -14,6 +14,10 @@ def main():
  dst=LOCAL/'plugin-src/homeassistant'
  if dst.exists():shutil.rmtree(dst)
  (dst/'bin').mkdir(parents=True);shutil.copy2(ROOT/'plugin.json',dst/'plugin.json')
+ # The repository's license (and notice) and the SDK's license (compiled in) travel with the package.
+ for n in ['LICENSE','NOTICE']:
+  if (ROOT/n).exists():shutil.copy2(ROOT/n,dst/n)
+ shutil.copy2(ROOT/'sdk/LICENSE',dst/'LICENSE-hmt-sdk')
  out=LOCAL/'build/ha-bridge'
  run([dotnet(),'build',ROOT/'src/bridge/HaBridge.csproj','-c','Release','-o',out,'--disable-build-servers','-p:RestoreConfigFile='+str(NUGET_CONFIG)],environment(),'build-ha-bridge.log')
  for n in ['HaBridge.dll','HaBridge.deps.json','HaBridge.runtimeconfig.json']:shutil.copy2(out/n,dst/'bin'/n)
